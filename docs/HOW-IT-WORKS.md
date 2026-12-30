@@ -1,89 +1,70 @@
 # How Furl works
 
-Furl packs files and folders into one single file, an **archive**, and gets them out again. This page explains what happens on the way: why the archive is
-small, why it does not take long, how Furl makes sure that nothing is lost, and what all of that costs.
+Furl packs files and folders into a single **archive** file and extracts them back identically. This page explains why `.furl` archives are small, why packing finishes quickly on multi-core PCs, how Furl ensures nothing is lost, and what the trade-offs are.
 
-Every part begins with a simple explanation. *In more detail* is for those who want to know more; leave it closed, and you still get the whole picture. Only
-one question? [Is anything lost?](#is-anything-lost) [Where is the catch?](#where-is-the-catch) [How can I check it myself?](#check-it-yourself)
+Each section starts with a plain-English summary. Expand **In more detail** for the algorithms, parameters, and source links — or leave them collapsed and still get the full picture.
 
-## In short
+Jump straight to: [Is anything lost?](#is-anything-lost) · [Where is the catch?](#where-is-the-catch) · [Check it yourself](#check-it-yourself)
 
-Most files say the same things many times over. Furl finds what repeats, anywhere in the archive, and stores it once. For the rest it picks a method that
-suits the data: one for text, others for programs, sound and photographs. Files that are packed already, such as ZIP files, are opened, packed better, and
-later made again exactly as they were. All parts of the processor work at the same time, so it does not take long.
+## Overview
 
-Nothing is left out to save room: what you unpack is what you packed, and Furl checks that every time. The price is mostly memory. Furl needs much more of it
-than simpler programs.
+Most real-world files repeat the same patterns over and over. Furl finds duplicate data anywhere in an archive and stores it only once. For everything else, it picks a compression method suited to the data: one for text, others for programs, audio, images, and tables of numbers. Files that are already compressed (like ZIPs, Office documents, PNGs, and JPEGs) are unpacked, recompressed more tightly, and rebuilt bit-for-bit identically when you extract them. All CPU cores run at the same time to keep total waiting time low.
 
-## From a folder to an archive
+Furl is 100% lossless: every file comes out byte-for-byte identical, verified by checksums. The main trade-off is memory — Furl uses much more RAM than simpler, speed-focused compressors like `zstd`.
+
+## From folder to archive
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 30}}}%%
 flowchart TD
     files["Files and folders"] --> sort["Sort by type"]
-    sort --> unwrap["Open what is<br/>packed already"]
+    sort --> unwrap["Unpack already-compressed files"]
     unwrap --> once["Store repeats once"]
-    once --> look["Look, then choose"]
+    once --> look["Inspect & pick method"]
     look --> text["Text"]
     look --> code["Programs"]
-    look --> sound["Sound,<br/>pictures"]
-    look --> full["Hardly<br/>shrinks"]
-    text --> blocks["Pack in blocks"]
+    look --> sound["Audio & images"]
+    look --> full["Hardly shrinks"]
+    text --> blocks["Pack in parallel blocks"]
     code --> blocks
     sound --> blocks
     full --> blocks
-    blocks --> check["Check"]
+    blocks --> check["Verify & save"]
     check --> archive["Archive"]
 ```
 
-1. **Sort.** Files of the same type go next to each other. The more two neighbours are alike, the less room they need together.
-2. **Open what is packed already.** A ZIP file, a Word document or a PNG picture hardly gets smaller as it is. So Furl takes out what is inside and goes on
-   with that.
-3. **Store repeats once.** The same photograph lies in two folders, or an old version of a program beside the new one. Furl stores what they share only once,
-   and in the other place a short note: the same as over there. How far apart they are does not matter.
-4. **Look, then choose.** Furl looks at the data itself, not at the name of the file. If it is not clear which method is best, it tries several on a small
-   **sample** and takes the winner.
-5. **Pack in blocks.** The work is cut into **blocks**, which all cores of the processor share. (A **core** works by itself; many processors have 4 to 16.) The
-   archive comes out the same, whether one core has made it or sixteen.
-6. **Check.** Every block and every file gets a **checksum**, a number worked out from all of its bytes. (A **byte** is the smallest part of a file, in plain
-   English text one letter.) If one byte changes later, the number does not fit any more. At the end Furl reads the archive's table of contents once more, and
-   only then gives the archive its name.
+1. **Sort by type.** Files with the same extension are placed next to each other. Grouping similar files together lets the compressor find far more shared patterns.
+2. **Unpack already-compressed files.** ZIPs, Word documents, and PNG images barely shrink if compressed as-is. Furl unpacks their inner data so it can be compressed alongside everything else.
+3. **Store repeats once.** Whether the same photo lives in two folders or an old build sits beside a new one, Furl stores shared chunks once and replaces duplicates with a short reference — no matter how far apart they are.
+4. **Inspect content, not just filenames.** Furl looks at the actual bytes of each chunk. When the best compression method isn't obvious, it runs quick trials on a small sample and picks the winner.
+5. **Pack in parallel blocks.** Data is split into **blocks** shared across all CPU cores. You get the exact same archive bytes whether you pack on 1 core or 16.
+6. **Verify and save safely.** Every block and file gets a **checksum** so corruption is caught immediately. At the end, Furl re-reads the archive index to verify it, and only then renames the temporary file to the final archive name.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- **Sort.** Files are ordered by their extension, then by folder and name. Their contents, one after the other, are one long stream. It is cut into groups of
-  up to 256 MB. While one group is being packed, the next one is already being read.
-- **Repeats.** In a group Furl looks at about one place in 64, chosen by the bytes that stand there, so equal contents are looked at in equal places. What
-  repeats too far away for the methods below to see it is taken out here, from 512 bytes on. If an archive takes several groups, Furl cuts all contents into
-  pieces of about 1 KB instead, again at places that depend on the contents alone, and remembers a fingerprint of 128 bits for each. So it recognises what
-  came gigabytes ago without having kept it in memory. That two different pieces have the same fingerprint is as good as impossible, and the checksum of the
-  file would show it. A copy always refers to the first place that has the contents, so nobody has to follow chains of copies to take out a single file.
-- **Look.** Every 64 KB get a first look: how often does each of the 256 possible bytes occur? Text uses few of them; in what is packed already all are about
-  equally frequent. Programs are recognised by their headers and their instructions. If there is much data, Fast and Balanced only look at an eighth of it.
-- **Choose.** A sample has 64 to 128 KB, for text at Maximum from 16 places. It is packed in two or three ways, and the smallest result wins. Where two ways are
-  close to each other, Maximum tries once more with 512 KB. What gets less than 2 % smaller in all of them is stored as it is or goes the quickest way.
-  Up to 2 MB of text need no sample: from Balanced on Furl packs all of it in every way, at the same time, and keeps the smallest.
-- **Blocks.** They hold about 1 MB at Fast, 1 to 8 MB at Balanced, and up to 16 MB at Maximum. Large ones make a smaller archive, small ones give more cores
-  something to do.
-- **The same archive every time.** No decision depends on how many cores there are or how quick they are. Tests pack the same files with 1, 2, 5, 32 and 100
-  threads and compare what comes out.
+- **Sorting & grouping:** Files are ordered by extension, then directory and filename, forming one solid stream split into **groups** of up to 256 MiB in direct mode (up to 320 MiB for a single-group archive to avoid a tiny trailing group), or 192 MiB multi-group / 240 MiB coded in thorough mode (up to 384–480 MiB with references/reconstructions; the format reader ceiling is 512 MiB). While one group is compressing, the next is already being read from disk.
+- **Deduplication:** Within a group, content-defined rolling sampling inspects ~1 in 64 positions (48-byte window) and removes long repeats starting at 512 bytes (256 bytes across text blocks). Across multiple groups, Furl splits data into ~1 KB content-defined chunks and tracks 128-bit fingerprints, finding duplicates gigabytes apart without holding old groups in RAM. References always point directly to the original occurrence (no reference chains), keeping single-file extraction fast.
+- **Classification:** Every 64 KB chunk is profiled by byte frequency and structural signatures (e.g., executable headers/opcodes). On large inputs, Fast and Balanced sample 1/8 of the data to stay fast.
+- **Trial sampling:** Samples of 64–128 KB (from up to 16 offsets for text at Maximum) are compressed with 2–3 candidate codecs; the smallest wins. When candidates are close, Maximum re-tests with 512 KB. Chunks that shrink by less than 2% are stored raw or routed to the fastest path. For small text inputs (up to 2 MB in a single-group archive), Balanced and above simply compress the whole input with every candidate in parallel and keep the smallest.
+- **Block sizing:** Fast uses 512 KB–1 MB LZ blocks (up to 3 MB for small-file text, 4 MB stored); Balanced uses 1–8 MB (plus 4 MB stored); Maximum uses up to 16 MB for BWT, 4 MB for LZ/Columns, and up to 64 MB for audio/image `Samples` blocks. Larger blocks improve compression ratio; smaller blocks give more cores parallel work.
+- **Determinism:** No compression decision depends on thread count or scheduling timing. Automated tests pack the same data with 1, 2, 5, 32, and 100 threads and assert byte-identical output.
 
-In the source: [`writer.rs`](../crates/furl-engine/src/archive/writer.rs), [`earlier.rs`](../crates/furl-engine/src/archive/earlier.rs),
-[`repeats.rs`](../crates/furl-engine/src/archive/repeats.rs), [`classify.rs`](../crates/furl-engine/src/archive/classify.rs).
+Source: [`writer.rs`](../crates/furl-engine/src/archive/writer.rs), [`earlier.rs`](../crates/furl-engine/src/archive/earlier.rs), [`repeats.rs`](../crates/furl-engine/src/archive/repeats.rs), [`classify.rs`](../crates/furl-engine/src/archive/classify.rs).
 
 </details>
 
-## The three levels
+## Compression levels
 
-You choose how much time Furl may take.
+You decide how much time to trade for smaller archives (`-0` stores files uncompressed with checksums):
 
-| | Fast (`-1`) | Balanced (`-2`) | Maximum (`-3`) |
-|---|---|---|---|
-| Good for | when time counts | nearly everything, the default | what you keep or send |
-| Spends its time on | one quick search for repeats | sorting text, a quick search in the rest | long searches, large blocks, trying several methods |
-| Files that are packed already | stay closed | opened where it pays | opened wherever possible |
-| JPEG photographs | hardly smaller | hardly smaller | about a fifth smaller |
+| | Fast (`-1`) | Balanced (`-2`, default) | Maximum (`-3`) | Ultra (`-4`, experimental) |
+|---|---|---|---|---|
+| **Best for** | Speed-critical bulk jobs | Everyday archiving | Archiving & sharing | Smallest size at any speed |
+| **Core strategy** | Fast repeat-matching | Text sorting + fast matching | Deeper searches, larger blocks, method trials | Adds byte- and bit-level statistical prediction |
+| **Already-compressed files** | Left untouched | Unpacked selectively where worthwhile | Unpacked wherever possible | Unpacked wherever possible |
+| **JPEG photos** | Stored as-is | Stored as-is | Losslessly ~20% smaller | Losslessly ~20% smaller |
+| **Unpack speed** | Fastest | Fast | Fast | Slow (up to 8× slower than Maximum) |
 
 <!-- evidence: how-levels -->
 | | Fast (`-1`) | Balanced (`-2`) | Maximum (`-3`) | Ultra (`-4`) | zstd | 7-Zip Ultra |
@@ -91,398 +72,292 @@ You choose how much time Furl may take.
 | 101 MB of source code | 22.0 MB in 0.17 s | 17.8 MB in 0.58 s | 17.1 MB in 0.92 s | 15.0 MB in 1.37 s | 26.5 MB in 0.54 s | 20.0 MB in 23.8 s |
 | A folder of 5.9 GB | 1,203 MB in 3.49 s | 783 MB in 12.9 s | 763 MB in 23.4 s | 734 MB in 57.3 s | 1,680 MB in 9.07 s | 947 MB in 231 s |
 
-Measured with Furl 1.6.0 on a PC with 12 cores. zstd is made for speed and runs at its default here, 7-Zip Ultra is 7-Zip at its strongest (`-mx9`). [BENCHMARKS.md](BENCHMARKS.md) has all numbers.
+Measured with Furl 1.6.0 on a 12-core PC (`zstd` at default `-3`, 7-Zip Ultra at `-mx9`). See [BENCHMARKS.md](BENCHMARKS.md) for all numbers.
 <!-- end -->
 
-A fourth level, **Ultra** (`-4`), is new with version 1.6. It does what Maximum does and also foretells text letter by letter and programs bit by bit. That makes
-source code another tenth smaller, and programs 5 to 9 %. But packing takes longer, and so does unpacking, up to eight times as long. The app only offers it
-after you have switched it on in the settings. One exception so far: large texts in a natural language, such as a copy of Wikipedia, get smaller with Maximum.
+**Ultra (`-4`)**, introduced in Furl 1.6, adds statistical prediction byte by byte for text and bit by bit for programs and tables. That trims another ~10% off source code and 5–9% off programs compared to Maximum, but because unpacking has to redo the exact same predictions, it can take up to 8× longer. In the desktop app, Ultra stays hidden until you opt in via **Settings**. One exception: large natural-language texts (such as Wikipedia dumps) currently compress better at Maximum than Ultra.
 
-With thousands of small files, most of the time goes into opening them. Balanced uses that time to pack them nearly as thoroughly as Maximum.
+When packing thousands of small files, reading them from disk takes most of the time. Balanced uses that spare CPU time to compress small-file folders nearly as thoroughly as Maximum.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- **Fast** replaces frequent words, separates the numbers in programs and foretells sound like the other levels (see below). Everything else goes through one
-  quick search in blocks of about 1 MB that know nothing of each other.
-- **Balanced** usually makes each block in one go, from reading to the finished result, so that everything stays in the fast memory of a core. Text is sorted
-  in blocks of 2 MB. It goes a more thorough way, with text blocks of 8 MB and longer searches, for folders of small files (48 KB or less on average), for
-  folders of more than about 300 MB whose files have 2 MB or less on average, and usually for text if there is no more than 64 MB of it.
-- **Maximum** tries both ways for every piece of text: sorting in blocks of up to 16 MB, and searching for repeats. It searches the whole group for them, and
-  has a method for photographs.
-- **Ultra** tries a third way for text, and a second one for programs and other data that is no text: foretelling what comes next (see below). What is sorted
-  is written down with more care. Everything else is as with Maximum.
-- `-0` only puts files together and adds checksums.
+- **Fast (`-1`):** Still runs word substitution, executable operand splitting, and audio/image prediction, then compresses everything else with independent 512 KB–1 MB LZ77 + static Huffman blocks.
+- **Balanced (`-2`):** Uses a cache-friendly single-pass pipeline with 2 MB BWT text blocks by default. It switches to a deeper path (8 MB text blocks, longer LZ77/rANS searches) for small-file folders (average file size ≤ 48 KB), large folders (> 320 MiB / ~335 MB with average file ≤ 2 MB, skipping groups with > 15% random/incompressible data), and text payloads ≤ 64 MB.
+- **Maximum (`-3`):** Evaluates both BWT (up to 16 MB blocks) and global-index LZ77 on every text region, searches across the full group, unpacks all supported pre-compressed streams (plus PNG line-filter reversal), and enables lossless JPEG recompression.
+- **Ultra (`-4`):** Adds context-mixing (`codec/mix`) for text, bit-level context prediction (`codec/foretell`) for binaries/tables, and weighted bit-level BWT coding (`codec/weighed`). Everything else matches Maximum.
 
-An archive says of every block how it was made. Whoever unpacks it need not know the level.
+Every block records its own codec in the archive metadata, so unpacking never requires knowing which level was used.
 
-In the source: [`direct.rs`](../crates/furl-engine/src/archive/direct.rs), [`thorough.rs`](../crates/furl-engine/src/archive/thorough.rs),
-[`group.rs`](../crates/furl-engine/src/archive/group.rs).
+Source: [`direct.rs`](../crates/furl-engine/src/archive/direct.rs), [`thorough.rs`](../crates/furl-engine/src/archive/thorough.rs), [`group.rs`](../crates/furl-engine/src/archive/group.rs).
 
 </details>
 
-## The methods
+## Compression methods
 
-*Info* in the app and `furl i photos.furl` show how much of an archive went through which of them.
+Open **Info** in the desktop app or run `furl i photos.furl` to see how much of an archive used each method.
 
-### Short repeats
+### Repeat matching
 
-In "the cat sat on the mat, the cat sat on the hat", the second "the cat sat on the" need not be written out. A note is enough: go back 24 letters and copy
-19. ZIP, 7z and zstd do the same. Fast packs nearly everything in this way, the other levels programs and whatever else is full of repeats.
+In `"the cat sat on the mat, the cat sat on the hat"`, the second `"the cat sat on the"` doesn't need to be stored again — just a short pointer: *go back 24 bytes and copy 18*. ZIP, 7-Zip, and `zstd` all use variations of this idea. Fast uses it for almost everything; higher levels use it for programs and repetitive data.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-This is LZ77, a method from 1977. Programs that use it differ in how far back they look, how long they search, and how briefly they write down the notes.
+This is LZ77 (1977), where implementations differ in search distance, parsing strategy, and entropy coding:
 
-- **Fast** writes the notes with Huffman codes, which give frequent things short codes.
-- **Balanced and the levels above** estimate before every symbol how likely each possible one is, and spend few bits on what was to be expected. The estimates come from
-  several models that learn all the time and are mixed. The coder is range ANS. A model has 16 probabilities, which fit into one register of the processor,
-  so all of them are compared or changed in a single step.
-- **Maximum**, and Balanced on its thorough way, do not simply take the longest repeat at each place but look for the cheapest way through the whole block.
-  An index of the whole group lets a block refer to everything before it. Blocks are unpacked side by side all the same: each restores what it can by itself,
-  and what refers to earlier blocks is filled in at the end.
+- **Fast (`codec/quick`):** Encodes literals and match tokens with static order-1 Huffman codes in 256 KB segments.
+- **Balanced and above (`codec/lz`):** Uses adaptive context-mixed probability models with **range ANS (rANS)** entropy coding. Each model tracks 16 symbol probabilities packed into a single 256-bit SIMD register so all probabilities update in one vector instruction.
+- **Maximum (and thorough Balanced):** Uses optimal parsing to pick the lowest-cost sequence of matches across each block rather than greedily picking the longest match. A group-wide match index (`FarIndex`) lets blocks reference data up to 1 GB back in earlier blocks. During unpacking, blocks still entropy-decode in parallel first, and cross-block match references are resolved in a fast final pass.
 
-In the source: [`codec/quick`](../crates/furl-engine/src/codec/quick), [`codec/lz`](../crates/furl-engine/src/codec/lz).
+Source: [`codec/quick`](../crates/furl-engine/src/codec/quick), [`codec/lz`](../crates/furl-engine/src/codec/lz).
 
 </details>
 
-### Text
+### Text & source code
 
-First, frequent words get short codes. A word such as "because" then takes one or two bytes instead of seven.
+First, Furl builds a custom list of frequent words so common words like `"because"` take 1–2 bytes instead of 7.
 
-Then Furl puts the letters into another order, in which equal ones stand side by side. Take all places in an English text where "he" and a space come next.
-The letter before is nearly always a "t", as in "the". So if you sort all places of a text by what comes next, and write down the letter before each of them,
-you get long rows of equal letters. Instead of "ttttttttTttttt" it is enough to note: 8 times t, once T, 5 times t. The surprising part is that the original
-order can be worked out from the new one, exactly.
+Next, Furl rearranges characters so identical ones cluster together. In English text, whenever `"he "` appears, the character before it is almost always `"t"` (from `"the "`). Sorting every position by the text that *follows* it groups those preceding characters into long runs like `"ttttttttTttttt"`, which shrink into compact counts (`8×t, 1×T, 5×t`). The original text can be reconstructed from that sorted order with zero loss.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- **Words.** Every group has its own list of words, made from what is in there. The most frequent ones get one byte, the others two. Text in UTF-16, as many
-  programs for Windows write it, becomes UTF-8 before.
-- **Sorting.** This is the Burrows-Wheeler transform from 1994, known from bzip2. Long repeats are taken out first. The result is written down as runs: which
-  letter, and how many of it. Both are foretold from what came just before.
-- **Sorting or searching?** Source code that repeats itself and files made by programs often get smaller with the search for repeats. Maximum, and Balanced on
-  its thorough way, try both on a sample of every piece, and also count what it costs to change from one to the other.
-- **Foretelling.** At Ultra most source code and most files with a fixed structure, such as JSON and XML, go a third way. For every letter Furl looks at twelve
-  things: the last two, three, four and five letters, the word so far, the word before, what stands in the line above, and so on. Each remembers what came after it the
-  last time. What they agree on is right for three letters out of four, and then next to nothing has to be written down. That makes such files 10 to 25 % smaller
-  than the other two ways. But whoever unpacks them has to do all of this once more, so it takes up to three times as long as without. It is only done if it
-  saves at least 3 to 5 %.
-- **Tables.** Data that is no text but full of short patterns is sorted as well, turned back to front, because what stands before a number says more about it
-  than what follows.
-- **More care behind the sort.** At Ultra eight opinions are weighed for every bit of a letter in what comes out of the sort. That saves another 2 to 6 % for
-  about six times the work.
+- **Word dictionary (`codec/text/words.rs`):** Built dynamically per group (1-byte tokens for the most frequent words, 2-byte tokens for the rest, with case flags). UTF-16 text (common on Windows) is losslessly narrowed to UTF-8 first (`codec/text/wide.rs`).
+- **Sorting (`codec/bwt`):** The Burrows-Wheeler Transform (1994, also used in `bzip2`), preceded by a context-hashed LZP pre-filter (`codec/text/lzp.rs`) to strip long repeats. Output runs are coded with adaptive rANS (`codec/runs.rs`).
+- **BWT vs. LZ77 selection:** Highly repetitive source code or generated text often compresses better with LZ77. Maximum (and thorough Balanced) benchmark both on samples, accounting for mode-switching overhead.
+- **Context mixing (`codec/mix`, Ultra only):** For source code and structured text (JSON, XML), Ultra predicts each byte using a dozen contexts (last 2–5 bytes, current word, previous word, byte directly above on the previous line, etc.). When the models agree — roughly 3 out of 4 bytes — almost zero bits are spent. This trims 10–25% off text compared to BWT/LZ77, at up to ~3× slower decompression, and is only selected when it saves at least 3–5%.
+- **Structured binary tables:** Non-text data with short repeating patterns can also use BWT in reverse byte order (since preceding bytes carry stronger context for numeric prefixes).
+- **Weighted BWT (`codec/weighed`, Ultra only):** Replaces the standard run coder with an 8-model bit-level log-odds mixer, saving another 2–6% for ~6× the coding work.
 
-In the source: [`codec/text`](../crates/furl-engine/src/codec/text), [`codec/bwt`](../crates/furl-engine/src/codec/bwt),
-[`runs.rs`](../crates/furl-engine/src/codec/runs.rs), [`weighed.rs`](../crates/furl-engine/src/codec/weighed.rs),
-[`codec/mix`](../crates/furl-engine/src/codec/mix).
+Source: [`codec/text`](../crates/furl-engine/src/codec/text), [`codec/bwt`](../crates/furl-engine/src/codec/bwt), [`runs.rs`](../crates/furl-engine/src/codec/runs.rs), [`weighed.rs`](../crates/furl-engine/src/codec/weighed.rs), [`codec/mix`](../crates/furl-engine/src/codec/mix).
 
 </details>
 
-### Programs
+### Executables & programs
 
-Programs are full of instructions such as "go on 5,312 bytes further ahead". The instruction is the same every time, but the number is always another one,
-and that tears the repeats apart. Furl separates the two: the instructions go one way, the numbers another. Each of them alone is much easier to pack.
+Compiled programs are full of instructions like `"jump forward 5,312 bytes"`. Even when a program calls the same function over and over, that jump distance changes at every place it's called, hiding the repeated pattern. Furl separates the instructions from the numbers so each compresses much better on its own.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- **Separating** works for 32-bit and 64-bit programs for processors by Intel and AMD, also inside of other files. Furl goes through the machine code
-  instruction by instruction. The instructions themselves stay where they are. The targets of jumps, addresses and constants go through small models that
-  know which instruction they belong to. The tables that programs for Windows have about themselves get models of their own.
-- **Programs for ARM64** (phones, newer Macs, some PCs) need less: all instructions have the same length there, and two of them say how far away something is.
-  Furl writes where it is instead, so that all calls of one function look alike. That saves 5 to 6 % of the code. Programs for other processors, .NET and Java
-  are packed like other data.
-- **Foretelling.** At Ultra, programs and most other data that is no text do not go through the search for repeats, but are foretold bit by bit. Fifteen
-  opinions say which byte comes next: what came after the same two, three or four bytes before, what stands above in the record before, and so on. Half
-  of all bytes are the expected ones, and one answer settles them. For the others, eight more tables help to decide on each bit. That saves 5 to 9 % of large
-  programs, 10 to 20 % of Java classes and programs for phones, and a third of small databases. It takes many times as long as the other way, for
-  whoever unpacks as well, so every block that gets less than 1 % smaller goes the other way.
+- **x86 / x86-64 (`codec/exe`):** Disassembles machine code (including code embedded inside other files), leaving opcodes in place while routing jump targets, addresses, immediates, and Windows PE metadata tables (relocations, exceptions, targets) into dedicated instruction-aware side streams.
+- **ARM64 (`codec/targets.rs`):** Because ARM64 instructions are fixed-width, converting relative `BL` and `ADRP` offsets into absolute addresses makes repeated calls to the same function look identical, shrinking ARM64 code by 5–6%. Other architectures, `.NET`, and Java bytecode fall back to general binary codecs.
+- **Bit-level context prediction (`codec/foretell`, Ultra only):** Predicts binaries and tables using 12 byte-history contexts (spanning the previous 2–5 and 8 bytes, fixed-width record stride, etc.) plus the previous byte and 2 match pointers, combined with 8 bit-level probability tables. Roughly half of all bytes are predicted on the first guess; the rest are coded bit-by-bit. This shrinks large executables by 5–9%, Java classes and mobile apps by 10–20%, and small databases by up to a third. Because decode is much slower, Ultra skips it on any block where it saves less than 1%.
 
-In the source: [`codec/exe`](../crates/furl-engine/src/codec/exe), [`codec/targets.rs`](../crates/furl-engine/src/codec/targets.rs), [`codec/foretell`](../crates/furl-engine/src/codec/foretell).
+Source: [`codec/exe`](../crates/furl-engine/src/codec/exe), [`codec/targets.rs`](../crates/furl-engine/src/codec/targets.rs), [`codec/foretell`](../crates/furl-engine/src/codec/foretell).
 
 </details>
 
-### Sound and pictures without compression
+### Uncompressed audio & images
 
-A recording is a long row of numbers, and each of them is close to the ones before it. So Furl foretells the next number and only writes down by how much it was
-wrong. After 1000, 1004 and 1008 it expects 1012. If 1013 comes, all there is to store is a 1. That works for WAV and AIFF files, for pictures without
-compression such as BMP files, and for many measurements.
+In raw audio recordings and uncompressed pictures, neighboring samples or pixels have very similar values. Instead of storing every raw number, Furl predicts the next one from its neighbors and stores only the tiny difference. After `1000, 1004, 1008`, Furl expects `1012`; if the actual number is `1013`, it only has to store `+1`. This handles WAV, AIFF, BMP, and many raw sensor recordings.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-WAV and AIFF files say themselves how their numbers are stored: with 8 to 32 bits, as whole numbers or floats, in up to eight channels. In other data Furl
-looks for such patterns. For sound it works out again after every 256 numbers with which weights the latest 24 would have foretold them best (least squares). A
-second, small filter corrects the rest as it goes along (LMS). Pictures only have the second one, which looks at the dots to the left and above. The errors go
-through models that know how large the errors nearby were.
+WAV/RF64 and AIFF/AIFC headers declare exact sample formats (8- to 32-bit integers or 32-bit floats, up to 8 channels); for raw binaries, Furl detects sample layouts automatically.
 
-In the source: [`sounds.rs`](../crates/furl-engine/src/archive/sounds.rs), [`codec/samples`](../crates/furl-engine/src/codec/samples).
+- **Audio:** Computes a 24-tap least-squares linear predictor every 256 samples, followed by an adaptive LMS (least-mean-squares) residual filter.
+- **Images:** Uses an adaptive LMS filter predicting each pixel from its left and top neighbors.
+- Prediction residuals are coded with rANS models conditioned on local error magnitude.
+
+Source: [`sounds.rs`](../crates/furl-engine/src/archive/sounds.rs), [`codec/samples`](../crates/furl-engine/src/codec/samples).
 
 </details>
 
-### Tables of numbers
+### Numeric tables
 
-The track of a walk, a list of prices, the readings of an instrument: such files are long tables, one line like the other, but the numbers hardly ever repeat.
-So Furl takes them column by column. The next position of a walk is close to the last one, and the next time stamp comes a second later. All there is to write
-down is by how much a number is off.
+GPS tracks, price histories, and instrument readings are long tables where every row has the same layout, yet exact numbers rarely repeat verbatim. Furl works through them column by column and stores only the small changes between rows (such as timestamps advancing by 1 second, or coordinates moving slightly).
 
-Many of these numbers look more exact than they are. Somebody measures 48.1371 degrees, the program stores it with sixteen digits, and the last ones look like
-noise. Furl finds out that all numbers of a column are multiples of 0.0001, and only stores how many times that is.
+Computer decimal files also hide artificial noise: a sensor reading of `48.1371` stored as a standard high-precision number has noisy trailing binary digits. Furl detects the hidden unit step (such as `0.0001`) and stores exact whole multiples instead — while still restoring every original bit identically.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- **Records.** In a table, bytes are more often the same one line further on than anywhere else. That shows how long a line is, without knowing the kind of file.
-  Then Furl prices every number of 2, 4 and 8 bytes that could begin at any place of it, as whole or floating point number, and takes the cheapest way through a line.
-- **The unit** of a column shows in the smallest distances between its values: they are its smallest multiples. Often it is one divided by 10, 100 or 1,000. If
-  somebody has converted the numbers since, say from degrees to radians, it is an odd one, but there is one all the same.
-- What does not fit, such as a value for "nothing measured", is stored as it is. Every number comes out with the very same bits, whatever its unit.
-- A track of a GPS receiver gets about 60 % smaller in this way than with the search for repeats, prices with two decimals about 50 %. All levels do it, but only if a sample shows
-  that it pays.
+- **Record detection:** Finds the dominant stride where bytes correlate best across rows (up to 256-byte records), then runs a dynamic-programming pass over candidate 1-, 2-, 4-, and 8-byte fields (bytes, integers, and 4-/8-byte IEEE-754 floats) to pick the lowest-cost column layout.
+- **Unit discovery:** Analyzes the smallest non-zero deltas in a column to recover decimal scales (`1/10`, `1/100`, `1/1000`) or even converted constants (such as degrees-to-radians factors).
+- Outlier values (like NaNs or sentinels) are stored verbatim; every number decodes bit-for-bit identically.
+- Cuts GPS tracks by ~60% and two-decimal price tables by ~50% compared to LZ77. Runs at all levels whenever a quick sample confirms it helps.
 
-In the source: [`codec/columns`](../crates/furl-engine/src/codec/columns).
+Source: [`codec/columns`](../crates/furl-engine/src/codec/columns).
 
 </details>
 
-### Photographs
+### JPEG photographs
 
-A JPEG photograph is packed already, and the camera has left out fine detail to make it small. Furl does not touch the picture. It only takes back the
-last step of JPEG, a simple code that loses nothing, and writes down the same numbers in a better way. When you unpack, it makes the same JPEG file again, bit for
-bit. That saves about a fifth. It takes time, so only Maximum does it.
+JPEG photos are already compressed by the camera. Furl **never alters image quality**. Instead, it undoes only the final lossless packing step inside JPEG, re-encodes the exact same image numbers more efficiently, and rebuilds the bit-identical JPEG file on extraction. This typically trims ~20% off JPEG sizes. Because it takes extra CPU time, it runs only at **Maximum** and **Ultra**.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-A JPEG file describes squares of 8 x 8 dots with 64 numbers each, and writes these numbers down with a Huffman code. Furl takes back that code alone. Then it
-foretells the numbers of every square from the ones to the left and above. Photographs inside of other files are found as well. If one is nearly the same as
-another one before it, it is treated as a repeat, because that saves more. The idea is known from the program Lepton; the code is Furl's own.
+JPEG represents each 8×8 pixel block as 64 quantized DCT coefficients packed with static Huffman codes. Furl decodes that Huffman layer (supporting baseline and multi-scan progressive JPEGs, including JPEGs embedded inside other files), predicts each coefficient from neighboring blocks to the left and above, and codes the residuals with rANS. Nearly identical duplicate photos fall back to cross-file deduplication when that yields smaller output. (Inspired by Dropbox's Lepton, implemented from scratch in Rust.)
 
-While Furl packs a photograph it makes the file again and compares the two. If a single bit is different, the original bytes are stored as they were.
+During packing, Furl immediately reconstructs the JPEG and compares it bit-for-bit against the original; if even a single bit differs, it stores the original bytes untouched.
 
-In the source: [`photos.rs`](../crates/furl-engine/src/archive/photos.rs), [`codec/jpeg`](../crates/furl-engine/src/codec/jpeg).
+Source: [`photos.rs`](../crates/furl-engine/src/archive/photos.rs), [`codec/jpeg`](../crates/furl-engine/src/codec/jpeg).
 
 </details>
 
-### Files that are packed already
+### Already-compressed & text-encoded files
 
-In a ZIP file nothing repeats any more, because somebody has packed it before. So Furl unpacks it and packs the contents with its own methods. This goes for
-everything that is a ZIP file inside (DOCX, XLSX, JAR, APK), and for GZIP, PNG, GIF and PDF. If the contents also lie beside such a file, it takes next to no room.
+Inside a ZIP archive, patterns look like random noise because another compressor already packed them. Furl unpacks supported formats — ZIP, Office files (DOCX/XLSX/PPTX), JAR/APK/NuGet packages, GZIP, PNG, GIF, and PDF — compresses their contents alongside the rest of your archive, and rebuilds the exact original files on extraction. If an unpacked file also appears elsewhere in your folder, deduplication shrinks it to nearly zero bytes.
 
-The same goes for files that stand in others as letters: what is attached to an e-mail, pictures within a web page or an SVG drawing, certificates. Such letters (base64) take a third more room
-than what they stand for, and nobody can see any more what that is. Furl turns them back, and opens what is packed in there, too.
+Furl does the same for files stored inside text (such as email attachments, inline pictures in web pages or SVGs, and certificates). Text encodings like Base64 inflate files by a third and hide their inner structure; Furl decodes them back to raw bytes — and even unpacks compressed files inside them.
 
-The hard part is to get the very same file back, as the same contents can be packed in many ways. But nearly all of these files were made by a few well-known
-programs. Furl does what they would have done, and keeps a short note wherever the original differs.
+Rebuilding the *exact* original compressed file is tricky because there are many valid ways to pack the same data. Fortunately, almost all files come from a few standard libraries. Furl mimics the original packer and records a tiny patch log wherever the original differed.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-All these files hold data in the format DEFLATE, and nearly all programs that write it use zlib or one of its descendants. Furl knows 69 combinations of
-packer and settings. It tries which one fits, and notes where the file does something else. For most files the notes take a thousandth of the packed size or
-less. Furl then makes the packed bytes again and compares them. If they differ, or if the notes take more than a third of the packed size, the original stays
-as it is. That happens with packers that try many ways to find the smallest one, such as Zopfli and 7-Zip. The idea is known from the programs precomp and
-preflate. The code is Furl's own, but it follows zlib and its descendants step by step, as [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) says.
-
-GIF files are the exception: their pictures are packed in an older way, LZW. It leaves a program hardly any choice, so there is nothing to find out but when it began a new
-table. The dots alone get a quarter to a third smaller than the file.
-
-Letters are the other exception. In base64 every letter stands for six bits, in hexadecimal numbers for four. Furl looks for long lines of nothing else and notes how long they are and what stands between them, ten bytes or so for everything that is attached to an e-mail.
-Words that follow each other without spaces look much the same. But there the same letters come again at any distance, while bytes that come again are only the same letters after four, eight or twelve of them.
-
-PNG pictures have been through a filter before they were packed, line by line. Maximum undoes that as well where it helps, and applies it again when you
-unpack.
-
-To do the work of another packer again takes long, also when unpacking. Balanced therefore opens the files that give most for it, up to 16 MB of contents
-and an eighth of the size of all files. Maximum opens all that it can.
+- **DEFLATE replay (`codec/replay`):** Recognizes 69 packer/level profiles across `zlib`, `zlib-ng`, `zlib-rs`, and Intel-zlib. It picks the closest match, records compact correction notes (typically ≤ 0.1% of the compressed size), and round-trip verifies the exact reconstructed bytes during packing. If verification fails — or if correction notes exceed 1/3 of the compressed size (common with exhaustive optimizers like Zopfli or 7-Zip's Deflate) — Furl falls back to storing the original bytes. (Conceptually similar to `precomp`/`preflate`, implemented in Rust; see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).)
+- **GIF (`codec/replay/gif.rs`):** Unpacks LZW image streams (recording only dictionary reset points) and compresses the raw pixel indices, typically cutting 25–33% off GIF image data.
+- **Base64 & hex (`codec/replay/letters.rs`):** Detects long runs of Base64 (6 bits/char) or hex (4 bits/char), distinguishing true encoded payloads from camelCase text via 4-character alignment checks, and records line-wrapping metadata in ~10 bytes.
+- **PNG scanline unfiltering (`codec/lines.rs`, Maximum/Ultra):** Reverses PNG row filters when smaller so raw pixels go through Furl's image predictor, then re-applies the original filters on extraction.
+- **Budgeting:** Replaying other packers costs time during both packing and unpacking. **Balanced** therefore opens only the highest-payoff files — up to **16 MiB** (in the first group) **plus 1/8 of the group's input size**, skipping streams that expand more than 64×. **Maximum** and **Ultra** open everything supported.
 
 <!-- evidence: how-packed -->
-Of 260 MB of software packages Balanced makes 220 MB in 0.54 s, Maximum 109 MB in 5.87 s, and 7-Zip at its strongest 228 MB in 23.5 s.
+On 260 MB of software packages, Balanced produces 220 MB in 0.54 s, Maximum produces 109 MB in 5.87 s, and 7-Zip Ultra produces 228 MB in 23.5 s.
 <!-- end -->
 
-In the source: [`opened.rs`](../crates/furl-engine/src/archive/opened.rs), [`codec/replay`](../crates/furl-engine/src/codec/replay).
+Source: [`opened.rs`](../crates/furl-engine/src/archive/opened.rs), [`codec/replay`](../crates/furl-engine/src/codec/replay).
 
 </details>
 
-### What stays as it is
+### Incompressible data
 
-MP3 files, videos, RAR and 7z archives and encrypted files hardly get smaller, neither with Furl nor with 7-Zip or zstd. Furl notices that on a sample and
-does not waste time on them.
+MP3 audio, H.264/HEVC/AV1 video, RAR/7z archives, and encrypted files cannot be meaningfully shrunk by any lossless compressor. Furl detects incompressible chunks via quick sampling and stores them raw without wasting CPU time.
 
 ## Unpacking
 
-Everything goes backwards. All cores unpack blocks, repeats are copied to where they belong, and ZIP files and photographs are made again. If you only want
-one file, Furl only reads the blocks that this file needs.
+Extraction reverses the pipeline: all CPU cores decompress blocks in parallel, duplicate chunks are copied into place, and pre-compressed files (ZIPs, PNGs, JPEGs) are reconstructed bit-for-bit. When extracting a single file from a large archive, Furl reads only the specific blocks that file depends on.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- The longest tasks come first, so that all cores are done at about the same time. Files that were packed already come last, because their contents have to be
-  there before.
-- To bring sorted text back into its order means to jump through the memory. That is more than half of the work for text at Maximum. From about a gigabyte of
-  such text on, Furl on Windows lets the graphics card do it, if that has memory of its own and a driver for Vulkan 1.3. Every block from the card is
-  checked, and if one is wrong the processor does it again. `--no-card` does without.
+- **Scheduling:** The slowest blocks are dispatched first so all CPU cores finish together instead of waiting on one straggler. Reconstructing unpacked ZIP/PNG/JPEG streams runs last once their raw payloads are ready.
+- **Optional GPU acceleration (Windows):** Inverting the Burrows-Wheeler Transform involves random memory accesses and accounts for over half the decode time on large Maximum-level text archives. On Windows, for workloads with ≥ ~700 MB of BWT symbols (in ≥ 4 MB blocks), Furl can offload BWT inversion to a discrete GPU with a Vulkan 1.3 driver (`vulkan-1.dll`). Every GPU-decoded block is checksum-verified and transparently retried on the CPU if anything fails; pass `--no-card` to disable GPU use.
 
-In the source: [`read.rs`](../crates/furl-engine/src/archive/read.rs), [`decode.rs`](../crates/furl-engine/src/archive/decode.rs).
+Source: [`read.rs`](../crates/furl-engine/src/archive/read.rs), [`decode.rs`](../crates/furl-engine/src/archive/decode.rs), [`card/vulkan.rs`](../crates/furl-engine/src/card/vulkan.rs).
 
 </details>
 
 ## Is anything lost?
 
-No. Every file comes out byte for byte as it went in, sound and photographs included. Furl makes sure:
+No. Every file is restored byte-for-byte identically, including photos, audio, and nested archives. Furl enforces this with two safeguards:
 
-- **Checksums.** Every block is checked before it is unpacked, and every file when it is complete. If a number does not fit, Furl says so and does not keep the
-  file.
-- **A trial while packing.** Photographs and files that were packed already have to be made again. Furl does that once while it packs, and compares. If
-  anything differs, it stores the original bytes.
+- **End-to-end checksums:** Every block is checksum-verified before decompression, and every output file is verified once complete. If a checksum fails, Furl reports the error and does not keep the corrupted file.
+- **Round-trip verification while packing:** Whenever Furl recompresses a JPEG or an already-compressed file (ZIP/PNG/GIF/PDF), it reconstructs the original file during packing and compares every bit. On any mismatch, it falls back to storing the original bytes untouched.
 
-What an archive from somebody else could try, and what stops it, stands in [SAFETY.md](SAFETY.md).
+For threats from *untrusted* archives, see [Security & Safety](SAFETY.md).
 
-Two things are left to you. Furl does not unpack a new archive by itself to see whether all of it is right: *Test* in the app and `furl t photos.furl` do
-that, without writing files. And damage that comes later, from a failing disk for example, is noticed but cannot be repaired. So keep a second copy of
-everything that matters.
+Two responsibilities remain yours: Furl does not automatically re-unpack every archive right after creation (run **Test archive** in the desktop app or `furl t photos.furl` to verify an archive in memory without writing files), and while Furl detects post-creation disk corruption, it cannot repair damaged blocks — always keep separate backups of irreplaceable files.
 
-Furl has also made mistakes, and the [list of changes](../CHANGELOG.md) names them. Version 1.5.0 made some archives at Maximum that only later versions can
-open, and before 1.5.5 links to files (symbolic links) were packed as empty files on Windows. Both are corrected.
+Furl has had bugs in the past, documented openly in [CHANGELOG.md](../CHANGELOG.md): v1.5.0 created some Maximum-level archives that required a later Furl version to open, and versions before 1.5.5 packed Windows symbolic links as empty files. Both are fixed.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- With the contents an archive keeps names, the date of the last change, and attributes such as "hidden"; on Linux also who may do what with a file. It does
-  not keep owners, access lists or the date when a file was made.
-- On Windows, a link counts as what it leads to. Some lead out of the folder that you pack, and then the archive has more in it than that folder. The app shows
-  you these and asks; `furl` says so, and leaves them out with `--links-outside skip`. On Linux links go into archives as links.
-- If a part of an archive gets damaged later, every file that does not need that part still comes out, and Furl names the others. Several files can need the same part: those that were packed together, copies of each other,
-  and files that have pieces in common. What cannot get any smaller, such as photos and videos at Balanced, is stored as it is, and there a bad place only costs the file that it lies in, unless the archive has a password. A lost file never takes the place of an older one on the disk. `furl t` names all that are lost, without extracting anything. A bad sector that the disk cannot read at all is another matter:
-  Furl ends there and says so.
-- Nothing is left half done. A new archive has another name until it is complete. If you unpack over an older file, that one stays until the new one is
-  complete and has been checked. If you add to an archive or delete from it, the old one only goes when the new one is on the disk for sure, so a power failure costs neither.
-- Tests pack made-up files of every kind at all levels, unpack them and compare every byte. They change archives, cancel jobs at any moment, and break off
-  writing as if the power had failed. They also open archives that released versions have made, from 1.0.0 on.
-- A program called fuzzer makes archives that are wrong on purpose, but have the right checksums. With these, Furl must neither crash nor use up all memory,
-  nor write outside of the folder that you have chosen.
-- Both run on Windows and on Linux for every change on GitHub. They are in [`crates/furl-tests`](../crates/furl-tests), and
-  [DEVELOPMENT.md](DEVELOPMENT.md#testing) explains them.
-- The checksums have 64 bits, of which 32 are kept for blocks. They find damage that happens by accident. Against somebody who changes an archive on purpose
-  only a password helps.
+- **Metadata:** Stores filenames, last-modified timestamps, basic attributes (such as `hidden`), and Unix permissions on Linux. Does not store owners, ACLs, extended attributes, or creation dates.
+- **Symbolic links:** On Windows, Furl follows symlinks when packing (the desktop app prompts before including links pointing outside the input folder; the CLI prints a notice and supports `--links-outside skip`) and never creates symlinks when extracting. On Linux, symlinks are stored and extracted as links.
+- **Partial recovery:** If an archive is damaged on disk, every file that doesn't depend on the damaged block still extracts cleanly, and Furl lists which files were lost. Because solid blocks and deduplication share data across files, one bad block can affect multiple files (whereas uncompressed stored files like videos at Balanced only lose the single file containing the damage, unless encrypted). A failed file never overwrites an existing copy on disk. Hard I/O read errors (e.g., unreadable disk sectors) abort the operation immediately.
+- **Atomic writes:** New archives write to a temporary name until complete. Overwriting an existing file during extraction writes to a temporary file and swaps it in only after verification. Modifying an archive keeps the old copy until the new one is safely flushed to disk.
+- **Testing & fuzzing:** Automated suites in [`crates/furl-tests`](../crates/furl-tests) verify round-trip byte equality across synthetic data at every level, test mid-job cancellation and simulated power loss, open frozen archives from every past release back to v1.0.0, and run continuous fuzzing on Windows and Linux. See [DEVELOPMENT.md](DEVELOPMENT.md#testing).
+- **Checksum strength:** Uses a fast 64-bit SIMD tree hash (32 bits stored per block) designed to catch accidental corruption. To protect against intentional tampering, use a password.
 
 </details>
 
-## Versions of a folder
+## Versioned folders (snapshots)
 
-An archive can keep every state of a folder, like a backup that you make again and again. Furl looks at size and date of the files, reads only those that
-have changed, and stores only what is new in them. You can open every version like an archive of its own, and delete old ones to get their room back. If the
-PC goes off in the middle, all earlier versions are still there.
+A single `.furl` archive can act as an incremental backup of a folder. On each new snapshot, Furl compares file sizes and timestamps, reads only modified or new files, and stores only the new content. Every past version can be browsed or extracted like a standalone archive, and deleting old versions reclaims their disk space. A power loss mid-snapshot leaves all previous versions intact.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-- Such an archive grows at its end. Two small pages at its beginning take turns to say what counts. Furl writes everything new first, makes sure that the disk
-  has it, and only then writes the page that is not in use. Whatever happens before that, the other page still describes the state before. Each page also has a
-  copy of the first bytes of the archive, without which nobody could read any of it.
-- Size and date come from the files themselves, not from their folders. Those of Windows can be behind: a file that was written through another of its names (a hard link), or that a program still
-  has open, looks there as it was before.
-- What cannot be read at the moment stays in the new version as it was in the one before, and `--keep` deletes nothing this time. If two folders of the same name go into one archive, nobody can always tell
-  whose file that was, so it stays beside those that have the names now, with a number in its name. If there are many of these, some are only in the versions before, which stay as well.
-- Changed files are compared with their older selves. Pieces of about 64 KB are also known by a fingerprint (SHA-256), so contents are found again if a file
-  has moved or has another name.
-- From the second version on, new files are read back and checked before the version counts, if they have no more than 2 GB together.
+- **Crash-safe ledger:** Versioned archives append new data to the end. Two alternating 4 KB ledger pages near the start of the file (at offsets 4096 and 8192) track the active state. Furl flushes all new data to disk before updating the inactive ledger page; if power fails beforehand, the previous page remains valid. Each page also stores a backup copy of the archive header (format v5+).
+- **Accurate file metadata:** Furl reads size and modification time directly from each open file handle rather than directory listings (which can lag on Windows for hard links or open files).
+- **Missing files & drives:** If a file is unreadable or a drive is temporarily disconnected during a snapshot, Furl preserves the file from the previous version, warns you, and suppresses `--keep` pruning until the source is complete again. If two source folders with the same name are archived together and one disappears, ambiguous files are preserved alongside current ones with disambiguating suffixes rather than silently dropped.
+- **Cross-version deduplication:** Changed files are compared against their previous versions; files ≥ 64 KB are indexed in ~64 KB chunks with truncated 192-bit SHA-256 fingerprints so renamed or moved files aren't stored twice.
+- **Automatic sanity check:** Starting with version 2, newly added files (up to 2 GB total) are read back and verified before the new snapshot is committed.
 
-In the source: [`versions.rs`](../crates/furl-engine/src/archive/versions.rs), [`ledger.rs`](../crates/furl-engine/src/archive/ledger.rs),
-[`older.rs`](../crates/furl-engine/src/archive/older.rs).
+Source: [`versions.rs`](../crates/furl-engine/src/archive/versions.rs), [`ledger.rs`](../crates/furl-engine/src/archive/ledger.rs), [`older.rs`](../crates/furl-engine/src/archive/older.rs).
 
 </details>
 
 ## Passwords
 
-With a password Furl encrypts everything: the contents, the names of the files and their sizes. It uses AES-256, a widely used standard. There is no second
-way in: whoever forgets the password cannot open the archive any more.
+Password-protecting a `.furl` archive encrypts everything — file contents, filenames, and file sizes — using **AES-256**. There is no backdoor or recovery mechanism: if you forget the password, the data cannot be recovered.
 
-An archive has one password for all that is in it, or none. So Furl refuses to add something with a password to a `.furl` archive that has none, instead of storing it openly.
+A `.furl` archive is either entirely encrypted with one password or completely unencrypted. Attempting to add files with `-p` to an unencrypted `.furl` archive is rejected rather than silently storing them unprotected.
 
 <details>
 <summary><b>In more detail</b></summary>
 
-Every block and the table of contents are sealed on their own with AES-256-GCM, the blocks together with their place in the archive, and the table of contents together with the
-beginning of the file, which says where it lies. So nobody can change or swap them unnoticed. (The beginning counts from version 5 of the format on. In older archives somebody could change it, but nothing would have come of that than an archive that does not open.) The key comes from the password through PBKDF2 with HMAC-SHA-512, 210,000 rounds and random salt. That makes every guess slow, but a short password
-can be guessed all the same. The ciphers are not Furl's own: on Windows they are those of the system, on Linux those of the RustCrypto project. Everybody can
-still see that it is an archive by Furl, and how large it is.
+Every data block, the index, and every versioned ledger page are individually encrypted and authenticated with **AES-256-GCM** using random 12-byte nonces. Additional Authenticated Data (AAD) binds each block to its group offset and block index, and binds the index and version ledger pages to the archive header (format v5+), preventing silent reordering or header tampering.
 
-In the source: [`crypto.rs`](../crates/furl-engine/src/archive/crypto.rs).
+The encryption key is derived from your password via **PBKDF2-HMAC-SHA512** with 210,000 iterations and a random 16-byte salt. This slows down brute-force attacks, though weak/short passwords remain guessable. On Windows, Furl uses Windows CNG (`BCrypt`) for AES-256-GCM, PBKDF2-HMAC-SHA512, and AES-CBC; on Linux, it uses RustCrypto's `aes-gcm` and `sha2` (`Sha512`, wrapped by Furl's own PBKDF2-HMAC-SHA512 implementation), plus Furl's own SHA-256 implementation (`base/sha256.rs`) for chunk fingerprints and `.7z` key derivation.
+
+Note that even on an encrypted archive, anyone can see that it is a `.furl` file and inspect its total byte size.
+
+Source: [`crypto.rs`](../crates/furl-engine/src/archive/crypto.rs), [`linux/crypto.rs`](../crates/furl-engine/src/base/system/linux/crypto.rs).
 
 </details>
 
 ## Where is the catch?
 
 <!-- evidence: how-catch -->
-In the [benchmarks](BENCHMARKS.md) Balanced makes archives that are 5 % smaller than those of 7-Zip at its strongest, on average for data that its methods were not chosen with. Packing takes from 42 % less to 67 % more time than with zstd at its default. Four things make that possible:
+Across our 7 held-out internal [benchmarks](BENCHMARKS.md) (data not used when choosing methods), Balanced averages 5% smaller archives than 7-Zip Ultra (`-mx9`) — and 7% smaller across the 14 public datasets — with packing times ranging from 42% faster to 67% slower than default `zstd` across our 16 internal sets. Four factors explain that performance:
 <!-- end -->
 
-- **All cores work.** The PC in the benchmarks has 12, and Furl uses them all. zstd at its default uses up to four threads. (A **thread** is one line of work;
-  here every core handles two.) Added up over all cores, Furl does more work than zstd, not less.
-- **Newer processors** can work on 32 bytes in one step (AVX2: Intel since 2013, AMD since 2015). On PCs
-  Furl does not run without that; on ARM64 it takes two steps of 16 bytes.
-- **A method that fits the data** need not search for long. Where there is nothing special about the data, as in small folders of text, the lead over 7-Zip is small.
-- **Many files at a time.** For folders zstd needs `tar`, a program that puts all files into one and reads them one by one. Furl reads many side by side. With a
-  single large file that advantage is gone.
+- **Using every CPU core:** The benchmark PC has 12 cores (24 threads) and Furl uses all of them, whereas default `zstd` caps at 4 threads. Added up across all cores, Furl does *more* CPU work than `zstd`, not less.
+- **Modern CPU vector instructions:** Modern Intel/AMD chips process 32 bytes in a single step (AVX2 / `x86-64-v3`: most Intel Core CPUs since 2013 and AMD Ryzen/Excavator since 2015, though some budget Celeron/Pentium laptops lack it). On Linux ARM64, Furl maps those steps onto 16-byte NEON instructions.
+- **Picking methods that fit the data:** Using specialized methods avoids slow brute-force searches. On plain small text folders without special structure, the lead over 7-Zip narrows.
+- **Reading many files at once:** For folders, `zstd` relies on `tar`, which reads files one by one. Furl reads many files in parallel. On a single large file, that advantage disappears.
 
-What you pay:
+### What you pay
 
-- **Memory.** To pack and unpack the folder of 5.9 GB Balanced took 1.5 and 2.1 GB, Maximum 2.0 and 2.3 GB. zstd needed about 0.1 GB.
-  A part of what Maximum takes to pack large folders is only there to save time: up to half a gigabyte for the search for repeats that are far apart. On a PC with 8 GB, or if other programs need the memory, it makes do with less and goes
-  through the data several times instead. The archive is the same.
-  Fewer threads need less. To pack 190 MB of programs took at least 1,020 MB at Balanced with 16 threads, 480 with 4 (`-t 4`, or "Processor use" in the settings) and 330 with one; at Fast 560, 340 and 280.
-  If there is not enough, Furl says so and leaves nothing half done.
-- **A busy PC.** Furl keeps all cores busy; `-t 4` limits it to four threads. The fewer cores there are, the less there is of its lead in time: with 8 of
-  them zstd packs quicker nearly everywhere ([numbers](BENCHMARKS.md#few-cores)).
-- **A young format.** Version 1.0 came out in December 2026; ZIP and 7z have been in use for decades. Do not expect other programs to open `.furl` files.
+- **Memory:** On the 5.9 GB Rust build folder (24 threads, Furl 1.6.0), Balanced peaked at **1.7 GB** to pack and **2.1 GB** to unpack; Maximum peaked at **2.3 GB** and **2.2 GB**. By comparison, `zstd` needed ~0.1 GB. Part of Maximum's RAM (up to ~512 MB for far-repeat indexing) is purely a speed cache — on 8 GB machines or under memory pressure, Furl automatically uses less RAM and makes extra passes while producing the exact same archive. Fewer threads also lower RAM substantially: packing 189 MB of executables (`vlc-3.0.21`) took **725 MB** at Balanced with 24 threads, **392 MB** with 4 threads (`-t 4` or **Processor use** in Settings), and **311 MB** with 1 thread (and **486 / 320 / 286 MB** at Fast). If memory runs out, Furl fails cleanly without corrupting files.
+- **High CPU utilization:** Furl uses every available core by default; pass `-t 4` (or use **Background**) to keep your PC free. On machines with 8 or fewer cores, `zstd` packs faster on most workloads ([thread & core numbers](BENCHMARKS.md#few-cores)).
+- **Ecosystem maturity:** Version 1.0 shipped in December 2026, whereas ZIP and 7z have decades of universal tooling. Other archivers cannot open `.furl` files.
 
-Where others are better:
+### Where other tools win
 
 <!-- evidence: how-tar -->
-- **Source code in one `tar` file:** Balanced makes it 10 % larger than 7-Zip at its strongest, and takes 35 % longer than zstd.
+- **Source code in a single `.tar` file:** Balanced is 10% larger than 7-Zip Ultra and 35% slower to pack than `zstd`.
 <!-- end -->
-- **Folders with only one kind of text,** above all XML, C headers and HTML: 7-Zip has a method for text, PPMd, that can beat Furl there, though not at Ultra.
-- **Speed above all:** zstd packs single files sooner with `-1`, and some also with all threads (`-T0`), into larger archives. Maximum always takes longer to
-  pack than zstd at its default, and often to unpack.
-- **Many small files and a virus scanner:** it was off in the benchmarks. The one of Windows holds up programs that nobody has signed, like Furl, so thousands
-  of small files can take longer to unpack than with the `tar` of Windows.
+- **Single-type text folders** (especially XML, C headers, and HTML): 7-Zip's specialized text mode (PPMd) can beat Furl Balanced and Maximum (though not Ultra).
+- **Raw speed on single files:** `zstd -1` (and `zstd -T0` on some inputs) packs single files faster than Furl, producing larger archives. Furl Maximum is always slower to pack than default `zstd` and often slower to unpack.
+- **Thousands of tiny files with Windows Defender enabled:** Benchmarks run with antivirus off. Because Furl binaries are unsigned, Windows Defender inspects files extracted by Furl more aggressively than Windows' built-in `tar`, which can make unpacking thousands of tiny files noticeably slower.
 
-## Questions and answers
+## FAQ
 
-**Is it another program under a new name?** No. The format, the engine and its methods were written for Furl, first in C++ and since version 1.2 in Rust. The
-ideas are not new; many are decades old, and the parts above name them. For `.furl` archives the engine uses nobody else's packer: the
-[few packages](../crates/furl-engine/Cargo.toml) that it is built with lead to the system and the graphics card, or encrypt on Linux. 7-Zip's `7z.dll` comes
-along unchanged, but like the archive library of the system it is only there for other kinds of archives, such as 7z and RAR. On Windows 10 it also packs 7z, TAR.XZ and TAR.BZ2, which the library of that system cannot.
-[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) lists everything that comes from others.
+**Is Furl just a wrapper around an existing compressor?**
+No. The `.furl` format, engine, and every `.furl` codec were written specifically for Furl (originally in C++, rewritten in Rust for v1.2). While the underlying ideas (LZ77, BWT, rANS, context mixing, JPEG DCT re-encoding, DEFLATE replay) are well-known techniques, `furl-engine` uses zero third-party compression libraries for `.furl` — its only crate dependencies handle OS APIs, Vulkan GPU loading, and Linux cryptography ([`crates/furl-engine/Cargo.toml`](../crates/furl-engine/Cargo.toml)). An unmodified copy of 7-Zip's `7z.dll` is bundled alongside Furl solely to handle non-Furl formats like 7z and RAR (and writing 7z/TAR.XZ/TAR.BZ2 on Windows 10). See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
-**What if Furl disappears one day?** What you have goes on working: `furl.exe` needs no installation and no internet, so keep a copy beside your archives. The
-source code, for Windows and Linux, is public under the MIT licence, and anybody may go on with it. [FORMAT.md](FORMAT.md) describes the format; for the last
-details it points to the code. Every new version has to open the archives of all earlier ones, and tests see to that. For archives that other programs can
-open, choose ZIP, 7z or TAR. Furl makes these as well.
+**What if Furl is abandoned one day?**
+Your existing binary keeps working offline forever — `furl.exe` needs no installation or internet access, so you can archive a copy right alongside your data. The full Windows and Linux source code is MIT-licensed, the format is documented in [FORMAT.md](FORMAT.md), and regression tests enforce backward compatibility with every released version since v1.0.0. For long-term interchange with other tools, Furl can also create standard ZIP, 7z, and TAR archives.
 
-**Can I go on working while Furl packs?** Yes. It uses all that the PC has, so a large job can make other programs stutter. Press *Background* then, or add `--background` on the command line:
-everything else gets the processor and the disk first. In a test with a picture to draw 60 times a second, 3 of 100 came too late beside Furl, and none beside Furl in the background. If the PC
-has nothing else to do, the job takes no longer that way, unless its files have to be read from an SSD: that can take half as long again.
+**Can I use my PC normally while Furl is packing?**
+Yes. Because Furl uses all available cores, heavy jobs can cause UI stutter. Click **Background** in the desktop app (or pass `--background` on the command line) so every other program gets CPU and disk priority. In an internal 60 Hz frame-timing test alongside `furl a -3` on a 16-core PC, 3.4% of frames arrived late beside normal Furl, versus 0% in Background mode ([RESEARCH.md](RESEARCH.md)). On an idle PC, Background mode adds no extra time unless reading heavily from an SSD (where low I/O priority can take up to 1.5× longer).
 
-**Why should I believe the benchmarks?** You need not. They come from the project itself, from one PC and with data that it has chosen. That is why
-[BENCHMARKS.md](BENCHMARKS.md) names the conditions, and the cases that Furl loses. Sizes should come out the same on every PC. Times will not: they depend on
-processor, disk and virus scanner.
+**Why should I trust self-published benchmarks?**
+You shouldn't take them on faith — they were measured by the project on one machine. That is why [BENCHMARKS.md](BENCHMARKS.md) documents every condition, publishes 14 third-party public datasets alongside Furl's own sets, and highlights the cases where Furl loses. Archive sizes are identical on any machine; speeds will vary with your CPU, storage, and antivirus software.
 
 ## Check it yourself
 
-Open PowerShell from the Start menu and take a folder that you know, here `D:\Photos`:
+### Verify bit-for-bit integrity (Windows PowerShell)
 
-```
-furl a test.furl D:\Photos          # pack it
-furl t test.furl                    # unpack it in memory and compare all checksums
-furl x test.furl -o D:\Unpacked     # unpack it to another place, as D:\Unpacked\Photos
+Pick any folder (for example, `D:\Photos`) and test a full round-trip:
+
+```powershell
+furl a test.furl D:\Photos          # Pack the folder
+furl t test.furl                    # Decompress in memory and check all checksums
+furl x test.furl -o D:\Unpacked     # Extract to a fresh directory (D:\Unpacked\Photos)
 ```
 
-(The installer can add the command `furl`; where the ZIP file was unpacked it is `.\furl.exe`.) Now compare the two folders. These lines let Windows, and not
-Furl, work out a checksum for every file (SHA-256). If they print nothing, all names and contents are the same:
+*(If you're using the portable ZIP instead of the installer, use `.\furl.exe`.)*
+
+Now verify independently using Windows' own SHA-256 hashing. If the final command outputs nothing, every filename and byte matches:
 
 ```powershell
 function Sums($folder) {
@@ -492,28 +367,29 @@ function Sums($folder) {
 Compare-Object (Sums D:\Photos) (Sums D:\Unpacked\Photos)
 ```
 
-Write the folders in full, without `\` at the end. On Linux, `diff -r ~/photos ~/unpacked/photos` compares byte by byte.
+Use full paths without a trailing `\`. On Linux, simply run `diff -r ~/photos ~/unpacked/photos`.
 
-To repeat the benchmarks you need Windows, Python, 7-Zip, zstd and the source code of Furl:
+### Run the benchmark script
 
-```
+With Windows, Python 3.12+, 7-Zip, `zstd`, and the Furl repository:
+
+```bash
 python bench\compare.py --furl path\to\furl.exe --zstd path\to\zstd.exe D:\Photos
 ```
 
-It packs and unpacks the folder with all three in turns, compares what comes out with the original, and prints sizes, times and memory. More about the
-[published numbers](BENCHMARKS.md#do-it-yourself) and about [measuring](DEVELOPMENT.md#measuring).
+The script packs and unpacks your folder with each tool in turn, verifies byte-exact extraction, and reports sizes, times, and peak RAM. See [BENCHMARKS.md](BENCHMARKS.md#do-it-yourself) and [DEVELOPMENT.md](DEVELOPMENT.md#measuring) for details.
 
-## Words
+## Glossary
 
-- **Block:** a part of the data that is packed and checked by itself.
-- **Byte:** the smallest part of a file. A KB is a thousand of them, an MB a million, a GB a billion.
-- **Checksum:** a number worked out from all bytes of something, to notice when one of them changes.
-- **Core:** a part of the processor that works by itself. **Thread:** one line of work in it.
+- **Block:** An independent chunk of data compressed and checksummed as a unit.
+- **Byte:** The basic unit of file size (1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes, 1 GB = 1,000,000,000 bytes in Furl's benchmark tables).
+- **Checksum:** A compact fingerprint computed from a block's or file's bytes to detect accidental corruption.
+- **Core / Thread:** A physical processing unit inside your CPU (**core**) and a concurrent stream of execution running on it (**thread**).
 
-## Where to read on
+## Further reading
 
-- [BENCHMARKS.md](BENCHMARKS.md): all numbers, and where Furl does not win
-- [FORMAT.md](FORMAT.md): how an archive is laid out, for programmers
-- [RESEARCH.md](RESEARCH.md): what was tried, also in vain
-- [DEVELOPMENT.md](DEVELOPMENT.md): how Furl is tested and measured
-- [The source code of the engine](../crates/furl-engine/src)
+- [BENCHMARKS.md](BENCHMARKS.md) — complete results, methodology, and losses
+- [FORMAT.md](FORMAT.md) — binary specification of the `.furl` format
+- [RESEARCH.md](RESEARCH.md) — compression experiments, including ideas that didn't pan out
+- [DEVELOPMENT.md](DEVELOPMENT.md) — building, testing, fuzzing, and benchmarking Furl
+- [`crates/furl-engine/src`](../crates/furl-engine/src) — engine source code

@@ -1,60 +1,65 @@
-# Is it safe to open an archive from somebody else?
+# Security & safety
 
-An archive can be made to attack whoever opens it. This page says what such an archive can try with Furl, what stops it, how that is tested, and what Furl cannot do for you. Whether your own files are safe with Furl is another
-question: [Is anything lost?](HOW-IT-WORKS.md#is-anything-lost)
+Archives from untrusted sources are a common attack vector. This page explains what malicious archives can try against Furl, how Furl defends against them, how those defenses are tested, and what Furl does *not* protect you from.
 
-## In short
+For data integrity and reliability of your own archives, see [Is anything lost?](HOW-IT-WORKS.md#is-anything-lost).
 
-- To open an archive runs nothing that is in it, and changes nothing outside of the folder that you choose.
-- Whoever sends you an archive can still send you a harmful program in it. Furl is no virus scanner. Extract first, then think before you open.
-- **Furl is young, and nobody from outside has examined it who does that for a living.** What stands here has been tested by its own project, and read by some of the people who use it.
+## Summary
 
-## What an archive can try
+- Opening or extracting an archive never runs anything inside it and never writes outside your chosen destination folder.
+- Extracting an archive can still place a malicious executable on your disk. **Furl is not an antivirus scanner** — always check untrusted files before running them.
+- **Furl is young and has not undergone an independent professional security audit.** Everything documented here is tested by the project itself and reviewed informally by contributors and users.
 
-| It tries | What Furl does |
+## Defenses against malicious archives
+
+| Attack Vector | How Furl Handles It |
 |---|---|
-| to write outside of the folder, with names such as `..\..\Startup\x.exe` or `C:\x` | Such parts of a name lose their meaning: everything lands below the folder that you have chosen |
-| to use names with a meaning for Windows, such as `CON`, `NUL` or `file.txt:hidden` | They get another name that is an ordinary one |
-| to lead out of the folder through a link (Linux) | Links are made last, when all files are in place, and nothing is written through one that is there already. On Windows no links are made at all |
-| to replace one of your files | You are asked first. In scripts nothing is replaced without `-y`. An older file only goes when the new one is complete and its checksum is right |
-| to take all memory, with a few bytes that claim to be huge | Every number is checked before anything is made of it, and parts of a `.furl` archive have a fixed largest size. If memory runs out all the same, the job ends with an error |
-| to keep Furl busy for ever | Such places have limits, and `Cancel` works within a fraction of a second |
-| to fill the disk | It can. The archive says before how large its files get, and the app and `furl l` show it. There is no limit that Furl sets by itself |
-| to look like something else in a list, with hidden marks or line breaks in names | They are shown as what they are |
-| to make Furl read or write memory where it must not | See the next part |
+| **Path traversal** (e.g., `..\..\Startup\x.exe` or `C:\x`) | `.furl` archives containing traversal paths are rejected outright. In third-party formats, traversal components and drive prefixes are stripped or neutralized so every extracted file stays inside your chosen destination folder. |
+| **Windows reserved names & streams** (e.g., `CON`, `NUL`, `file.txt:hidden`) | Renamed automatically to safe, ordinary filenames. |
+| **Symlink escapes** | On **Linux**, symbolic links are created last (after all regular files) and Furl never writes through an existing symlink. On **Windows**, Furl never creates symlinks during extraction. |
+| **Silent file overwrites** | Interactive extractions prompt before overwriting; scripts never overwrite unless `-y` is passed. Existing files are only replaced after the new file finishes writing and passes its checksum. |
+| **Memory exhaustion / zip bombs** (tiny archives claiming huge sizes) | All lengths and counts are validated before allocation, and `.furl` blocks enforce hard size caps. If the system still runs out of memory, the job fails cleanly with an error. |
+| **Infinite loops / CPU stalls** | In Furl's own decoders, decoding loops enforce strict bounds, and clicking **Cancel** (or pressing `Ctrl+C`) stops work within a fraction of a second. |
+| **Disk exhaustion** | **Not blocked.** Archives can legitimately expand to huge sizes. Both the desktop app and `furl l` show total uncompressed size beforehand, and Furl does not impose an automatic disk quota. |
+| **Filename spoofing** (control characters, line breaks, invisible text-reversing characters / Unicode BiDi overrides) | Control and directional characters are sanitized so filenames cannot disguise their real names or extensions in listings. |
+| **Memory corruption bugs** | See [Memory safety & testing](#memory-safety--testing) below. |
 
-- **What comes from the internet stays marked.** Windows marks downloads, and warns before programs from there run. Files out of a marked archive get the same mark.
-- **An archive that unpacks itself is a program.** Whoever starts one has to trust whoever made it. Furl opens such archives without starting them: right-click, Furl. Those that Furl makes ask where the files go, take no libraries from the
-  folder that they lie in, and can only *suggest* a file to open afterwards.
-- **Passwords.** With a password nobody can read or change the contents unnoticed. Without one, whoever can change the file can change what is in it. Checksums only find accidents. [More](HOW-IT-WORKS.md#passwords)
+### Additional protections
 
-## Memory
+- **Mark of the Web (Windows):** Windows tags downloaded files so it warns you before running untrusted executables. Files extracted from a tagged archive inherit that Mark of the Web.
+- **Self-extracting archives (`.furl.exe`):** A self-extracting archive is an executable program — only double-click one from someone you trust. To inspect or extract a `.furl.exe` safely *without* running it, right-click it and open it with Furl. Self-extracting archives created by Furl always ask where to extract, refuse to load code libraries from the folder they sit in (preventing "DLL hijacking" via `LOAD_LIBRARY_SEARCH_SYSTEM32` — the desktop app and CLI restrict DLL search paths as well), and can only *suggest* a file to open afterward (never run it silently).
+- **Encryption & tampering:** Password-protected `.furl` archives use authenticated encryption (AES-256-GCM), so tampering with the contents or metadata is detected. Unencrypted archives only use non-cryptographic checksums, which detect accidental corruption but cannot stop intentional modification. See [Passwords](HOW-IT-WORKS.md#passwords).
 
-Furl is written in Rust, which rules out many of the mistakes that make archivers dangerous. But not all: for speed, the innermost loops use code in which Rust does not check every access (`unsafe`). That is
-where a clever archive could get at something, so that is where most of the tests are:
+## Memory safety & testing
 
-- **A fuzzer** makes archives that are wrong on purpose but have the right checksums, so that they get as far as possible. It changes every kind of number in an archive, damages files of other kinds, refuses memory at any moment, lets disks fail, and
-  cancels jobs in the middle. It runs for every change on GitHub, on Windows and on Linux, and longer before a release.
-- **Guard pages:** with `--guard`, every block of memory ends at a page that nobody may touch. A single byte too far ends the program.
-- **AddressSanitizer** watches every access while the codecs run and while damaged archives are opened (`tools/sanitize.py`).
-- These tools are tested themselves: they get mistakes made on purpose and have to find them.
+Most of Furl is written in safe Rust, which rules out buffer overflows and use-after-free bugs across the archive parser, index, and file-handling code. The innermost compression loops use `unsafe` Rust and SIMD instructions for speed, so security testing focuses heavily on those paths:
 
-**Other people's code.** 7z, RAR and many rarer kinds go through `7z.dll`, the library of 7-Zip, some others through the library that comes with Windows or Linux. A mistake there is one in Furl as well. For what the library of the system cannot unpack itself it would start another program, such as an `lz4.exe` that lies in the current folder; Furl leaves out all these
-parts of it, and a test puts programs of many such names everywhere and sees that none is started. Furl uses the version of `7z.dll` that comes with it, and
-takes a new one with its own updates. Furl's own code reads `.furl` and ordinary ZIP files.
+- **Continuous fuzzing:** A dedicated fuzzer generates deliberately malformed archives with *valid checksums* so invalid inputs reach deep into the decoders. It mutates header/index fields, corrupts third-party formats, injects out-of-memory failures and disk errors, and cancels jobs mid-flight. It runs on every commit in GitHub Actions (Windows and Linux) and for extended runs before each release.
+- **Guard pages (`--guard`):** Places every memory allocation against an inaccessible guard page so a single out-of-bounds byte immediately crashes the test harness.
+- **AddressSanitizer:** Monitors every memory access across the codecs and corrupted-archive tests (`tools/sanitize.py`).
+- **Meta-testing:** Deliberately injected bugs are used to verify that the fuzzers and sanitizers actually catch failures.
 
-## Updates
+### Third-party libraries
 
-Furl asks GitHub at most once a day for a newer version, if you leave that switched on, and sends nothing but its own version. An update is only taken if its signature fits the key that is built into Furl, and
-it only downloads and installs when you say so. The programs do not have a signature that Windows knows, which costs money every year; so Windows may say "unknown publisher".
+`.furl` and standard `.zip` files are parsed by Furl's own Rust code. Other formats (7z, RAR, TAR variants, ISO, etc.) rely on 7-Zip's `7z.dll` / `7z.so` or the OS `libarchive` library — meaning vulnerabilities in those libraries also affect Furl when opening those formats.
 
-## What it does not do
+- Furl bundles a known version of `7z.dll` on Windows and updates it alongside Furl releases.
+- By default, `libarchive` can spawn external helper binaries (like `lz4.exe` from the current directory) for filters it cannot decode internally. Since v1.5.7 (which also closed DLL search-path and folder-open hardening gaps — see [CHANGELOG.md](../CHANGELOG.md)), Furl explicitly disables all external-program filters, and an automated test plants decoy binaries to confirm none are ever launched.
 
-- It does not run in a sandbox: Furl may do whatever you may do.
-- It does not look for viruses. Files are written as they are, and the virus scanner sees them then.
-- An archive with a password shows how large it is, and that Furl made it.
-- Whoever can write to an archive and has an older copy of it can put that back, also with a password, and nothing in the file tells. With versions, the date of the newest one shows it.
+## Automatic updates
 
-## Found something?
+When enabled, Furl checks GitHub at most once per day for new releases and transmits only its own version number. Updates require explicit user confirmation before downloading or installing, and Furl verifies each release manifest (RSA/SHA-256) against a hardcoded public signing key and checks the downloaded installer's SHA-256.
 
-[SECURITY.md](../SECURITY.md) says how to tell us without telling everybody else. To try it yourself: `cargo fuzz --only attacks`, and [DEVELOPMENT.md](DEVELOPMENT.md#testing) for the rest.
+Because Furl's Windows binaries are not commercially code-signed (which requires an annual certificate), Windows SmartScreen may show an "unknown publisher" warning.
+
+## Explicit non-goals (what Furl does not do)
+
+- **No sandboxing:** Furl runs with your normal user permissions.
+- **No antivirus scanning:** Extracted files are written directly to disk, where your system's antivirus inspects them.
+- **No size/format hiding:** Even when encrypted, an observer can tell a file is a `.furl` archive and see its total size.
+- **No rollback protection:** Anyone with write access to an archive file and an older copy of it can replace the file with the older version undetected (even if encrypted). In versioned archives, you can check the timestamp of the latest snapshot to spot stale copies.
+- **Concurrent local tampering (TOCTOU):** If another local process swaps a destination folder or file for a symlink at the exact moment Furl is writing to it, Furl does not currently guard against every race condition (see [ROADMAP.md](ROADMAP.md)).
+
+## Reporting a vulnerability
+
+See [SECURITY.md](../SECURITY.md) for private vulnerability disclosure instructions. To run the security fuzz tests yourself, run Furl's workspace alias `cargo fuzz --only attacks` (see [DEVELOPMENT.md](DEVELOPMENT.md#testing) for setup details).
