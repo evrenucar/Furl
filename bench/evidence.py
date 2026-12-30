@@ -215,12 +215,15 @@ def in_words(n):
     pack, unpack = lambda t: t["pack"][0], lambda t: t["unpack"][0]
     size = lambda name, other: n.against(n.public, n.public, name, other) - 1
     quick = lambda name, what: f"{1 / n.against(n.public, n.public, name, REFERENCE, what):.0f}"
+    vs_zstd = lambda name, what: n.against(n.public, n.public, name, ZSTD, what) - 1
+    size_str = lambda v: f"{abs(v):.0%} {'smaller' if v < 0 else 'larger'}"
+    pace = lambda v: f"{abs(v):.0%} {'slower' if v > 0 else 'faster'}"
     both = all(n.against(n.public, n.public, "Furl -1", ZSTD, what) < 1 for what in (pack, unpack))
-    lines = [f"- **Balanced**, the default: {than(size(BALANCED, REFERENCE))} than 7-Zip at its strongest, packed {quick(BALANCED, pack)} times as quickly and unpacked {quick(BALANCED, unpack)} times as quickly.",
-             f"- **Maximum:** {than(size('Furl -3', REFERENCE))} than 7-Zip at its strongest, packed {quick('Furl -3', pack)} times as quickly.",
-             f"- **Fast:** {than(size('Furl -1', ZSTD))} than zstd" + (", and quicker both ways." if both else ".")]
+    lines = [f"- **Balanced** (default, `-2`): **{size_str(size(BALANCED, REFERENCE))}** than 7-Zip Ultra (`-mx9`), **{quick(BALANCED, pack)}× faster** to pack and **{quick(BALANCED, unpack)}× faster** to unpack on {n.cores} cores ({pace(vs_zstd(BALANCED, pack))} to pack than default `zstd`, {pace(vs_zstd(BALANCED, unpack))} to unpack).",
+             f"- **Maximum** (`-3`): **{size_str(size('Furl -3', REFERENCE))}** than 7-Zip Ultra, **{quick('Furl -3', pack)}× faster** to pack, and **{quick('Furl -3', unpack)}× faster** to unpack.",
+             f"- **Fast** (`-1`): **{size_str(size('Furl -1', ZSTD))}** than default `zstd`" + (f" and faster in both directions on {n.cores} cores." if both else ".")]
     if n.has(n.public, "Furl -4"):
-        lines.append(f"- **Ultra,** if you switch it on: {than(size('Furl -4', REFERENCE))} than 7-Zip at its strongest. It takes longer, to unpack as well.")
+        lines.append(f"- **Ultra** (`-4`, experimental — opt-in in Settings): **{size_str(size('Furl -4', REFERENCE))}** than 7-Zip Ultra, but slow to pack and up to **8× slower** to unpack than Maximum (near 7-Zip Ultra unpack speeds).")
     return "\n".join(lines)
 
 
@@ -229,21 +232,22 @@ def in_the_explanation(n):
     own, mb = n.own, lambda b: f"{b / 1e6:,.0f} MB" if b >= 1e8 else f"{b / 1e6:.1f} MB"
     took = lambda s: f"{s:.{2 if s < 9.995 else 1 if s < 99.95 else 0}f} s"
     result = lambda name, of: f"{mb(tool(own, name, of)['size'])} in {took(tool(own, name, of)['pack'][0])}"
-    than = lambda v, more, less: f"{abs(v):.0%}".replace("%", " %") + " " + (more if v > 0 else less)
+    than_pair = lambda v, more, less: f"{abs(v):.0%} " + (more if v > 0 else less)
     levels = [x for x in LEVELS if tool(own, "py", x[0]) and tool(own, "bigfolder", x[0])]
     rows = ["| | " + " | ".join(f"{called} (`{of[5:7]}`)" for of, called in levels) + " | zstd | 7-Zip Ultra |", "|---|" + "---:|" * (len(levels) + 2)]
     for name, called in (("py", "101 MB of source code"), ("bigfolder", "A folder of 5.9 GB")):
         rows.append(f"| {called} | " + " | ".join(result(name, of) for of in [x[0] for x in levels] + [ZSTD, REFERENCE]) + " |")
     program = next(iter(own.values()))["furl"].replace("furl", "Furl")
-    rows += ["", f"Measured with {program} on a PC with 12 cores. zstd is made for speed and runs at its default here, 7-Zip Ultra is 7-Zip at its strongest (`-mx9`). [BENCHMARKS.md](BENCHMARKS.md) has all numbers."]
-    packed = f"Of {own['packages']['bytes'] / 1e6:.0f} MB of software packages Balanced makes {result('packages', BALANCED)}, Maximum {result('packages', 'Furl -3')}, and 7-Zip at its strongest {result('packages', REFERENCE)}."
+    rows += ["", f"Measured with {program} on a 12-core PC (`zstd` at default `-3`, 7-Zip Ultra at `-mx9`). See [BENCHMARKS.md](BENCHMARKS.md) for all numbers."]
+    packed = f"On {own['packages']['bytes'] / 1e6:.0f} MB of software packages, Balanced produces {result('packages', BALANCED)}, Maximum produces {result('packages', 'Furl -3')}, and 7-Zip Ultra produces {result('packages', REFERENCE)}."
     others = [x for x in CONFIRMED + LATER if x in own]
     size = n.against(own, others, BALANCED, REFERENCE) - 1
+    pub_size = n.against(n.public, n.public, BALANCED, REFERENCE) - 1
     times = sorted(tool(own, x, BALANCED)["pack"][0] / tool(own, x, ZSTD)["pack"][0] - 1 for x in own)
-    catch = f"In the [benchmarks](BENCHMARKS.md) Balanced makes archives that are {than(size, 'larger', 'smaller')} than those of 7-Zip at its strongest, on average for data that its methods were not chosen with. Packing takes from {than(times[0], 'more', 'less')} to {than(times[-1], 'more', 'less')} time than with zstd at its default. Four things make that possible:"
+    catch = f"Across our {len(others)} held-out internal [benchmarks](BENCHMARKS.md) (data not used when choosing methods), Balanced averages {than_pair(size, 'larger', 'smaller')} archives than 7-Zip Ultra (`-mx9`) — and {than_pair(pub_size, 'larger', 'smaller')} across the {len(n.public)} public datasets — with packing times ranging from {than_pair(times[0], 'slower', 'faster')} to {than_pair(times[-1], 'slower', 'faster')} than default `zstd` across our {len(own)} internal sets. Four factors explain that performance:"
     tar = [tool(own, "py.tar", BALANCED)[k] if k == "size" else tool(own, "py.tar", BALANCED)[k][0] for k in ("size", "pack")]
     size, time = tar[0] / tool(own, "py.tar", REFERENCE)["size"] - 1, tar[1] / tool(own, "py.tar", ZSTD)["pack"][0] - 1
-    weak = f"- **Source code in one `tar` file:** Balanced makes it {than(size, 'larger', 'smaller')} than 7-Zip at its strongest, and takes {than(time, 'longer', 'less time')} than zstd."
+    weak = f"- **Source code in a single `.tar` file:** Balanced is {than_pair(size, 'larger', 'smaller')} than 7-Zip Ultra and {than_pair(time, 'slower', 'faster')} to pack than `zstd`."
     return {"how-levels": "\n".join(rows), "how-packed": packed, "how-catch": catch, "how-tar": weak}
 
 
